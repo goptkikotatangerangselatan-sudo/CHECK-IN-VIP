@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#102a43">
+  <title>VIP Check-in</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;padding:18px;background:#eef2f7;color:#172033;font-family:Arial,sans-serif}
+    main{max-width:480px;margin:0 auto;background:#fff;border-radius:20px;padding:22px;box-shadow:0 8px 28px #102a4314}
+    h1{text-align:center;font-size:26px;margin:4px 0 6px}
+    .sub{text-align:center;color:#64748b;font-size:14px;margin:0 0 18px}
+    #reader{width:100%;overflow:hidden;border-radius:14px}
+    #status{text-align:center;min-height:36px;color:#64748b;font-size:14px;line-height:1.4}
+    #result{display:none;margin-top:14px;padding:16px;border-radius:14px;line-height:1.6;overflow-wrap:anywhere}
+    #result h2{font-size:19px;margin:0 0 8px}
+    .success{background:#dcfce7;color:#14532d}
+    .warning{background:#fef3c7;color:#78350f}
+    .error{background:#fee2e2;color:#7f1d1d}
+    .name{font-size:21px;font-weight:700;margin:4px 0}
+    button{display:block;width:100%;padding:15px;margin-top:12px;border:0;border-radius:11px;background:#1d4ed8;color:#fff;font-size:16px;font-weight:700}
+    button.secondary{background:#334155}
+    button:disabled{opacity:.55}
+    .small{font-size:12px;text-align:center;color:#64748b;line-height:1.5;margin:16px 2px 0}
+  </style>
+</head>
+<body>
+<main>
+  <h1>VIP CHECK-IN</h1>
+  <p class="sub">Sistem Identifikasi dan Kehadiran Tamu VIP</p>
+  <div id="reader"></div>
+  <p id="status">Tekan tombol untuk mengaktifkan kamera.</p>
+  <section id="result" aria-live="polite"></section>
+  <button id="start" onclick="startScanner()">AKTIFKAN KAMERA</button>
+  <button id="next" class="secondary" onclick="nextScan()" style="display:none">SCAN TAMU BERIKUTNYA</button>
+  <p class="small">Gunakan Safari atau Chrome terbaru dan izinkan akses kamera. Pastikan HP terhubung ke internet.</p>
+</main>
+<script>
+  // GANTI nilai ini dengan URL Web App Apps Script yang berakhiran /exec.
+  const API_URL = 'https://script.google.com/macros/s/AKfycbyLwtdqL90FmXBScILlmOGCZSPZ1SVx5cq85Fn5cwLxN75uGaj5DvZsvbQ3MZJYtVHUrw/exec';
+
+  let scanner = null;
+  let started = false;
+  let busy = false;
+  let requestTimer = null;
+
+  function esc(v){
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c =>
+      ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function show(html, type){
+    const el=document.getElementById('result');
+    el.innerHTML=html; el.className=type; el.style.display='block';
+  }
+  async function startScanner(){
+    if(API_URL.indexOf('https://script.google.com/macros/s/') !== 0 ||
+       API_URL.indexOf('/exec') === -1){
+      show('<h2>URL API BELUM DIATUR</h2>Masukkan URL Web App Apps Script ke variabel API_URL di file index.html.','error');
+      return;
+    }
+    document.getElementById('start').disabled=true;
+    document.getElementById('status').textContent='Meminta izin kamera...';
+    try{
+      if(typeof Html5Qrcode==='undefined') throw new Error('Library scanner tidak termuat. Periksa internet.');
+      scanner=new Html5Qrcode('reader');
+      await scanner.start({facingMode:'environment'},
+        {fps:10,qrbox:{width:230,height:230}},
+        onScan,()=>{});
+      started=true;
+      document.getElementById('status').textContent='Kamera aktif. Arahkan ke QR Code tamu.';
+    }catch(e){
+      document.getElementById('status').textContent='Kamera gagal: '+(e.message||e);
+      document.getElementById('start').disabled=false;
+    }
+  }
+  function onScan(decodedText){
+    if(busy)return;
+    busy=true;
+    scanner.pause(true);
+    document.getElementById('status').textContent='QR terbaca. Memeriksa database...';
+    callApi(decodedText.trim());
+  }
+  function callApi(code){
+    if(typeof window.vipApiCallback==='undefined') window.vipApiCallback=null;
+    const callbackName='vipApiCallback';
+    window[callbackName]=function(r){
+      clearTimeout(requestTimer);
+      if(r && r.success){
+        show('<h2>✓ CHECK-IN BERHASIL</h2><div class="name">'+esc(r.nama)+'</div>'+
+          '<b>Kode:</b> '+esc(r.kode)+'<br><b>Instansi:</b> '+esc(r.instansi)+
+          '<br><b>Waktu hadir:</b> '+esc(r.waktu)+'<br><b>Status:</b> HADIR','success');
+      }else if(r && r.already){
+        show('<h2>! TAMU SUDAH HADIR</h2><div class="name">'+esc(r.nama)+'</div>'+
+          '<b>Instansi:</b> '+esc(r.instansi)+'<br>'+esc(r.message),'warning');
+      }else{
+        show('<h2>CHECK-IN GAGAL</h2>'+esc(r && r.message ? r.message : 'Respons server tidak dikenali.'),'error');
+      }
+      document.getElementById('status').textContent='Pemindaian selesai.';
+      document.getElementById('next').style.display='block';
+      busy=false;
+      const old=document.getElementById('api-request'); if(old)old.remove();
+    };
+    const s=document.createElement('script');
+    s.id='api-request';
+    s.onerror=function(){
+      clearTimeout(requestTimer);
+      show('<h2>GAGAL MENGHUBUNGI SERVER</h2>Periksa koneksi internet, URL API, dan izin deployment Apps Script.','error');
+      document.getElementById('status').textContent='Server tidak merespons.';
+      document.getElementById('next').style.display='block';
+      busy=false; s.remove();
+    };
+    s.src=API_URL+'?action=checkin&code='+encodeURIComponent(code)+'&callback='+callbackName+'&t='+Date.now();
+    document.body.appendChild(s);
+    requestTimer=setTimeout(function(){
+      if(busy){
+        show('<h2>SERVER TERLALU LAMA MERESPONS</h2>Periksa koneksi. Jangan scan ulang sebelum memeriksa status di Google Sheets.','error');
+        document.getElementById('next').style.display='block';
+        document.getElementById('status').textContent='Waktu tunggu habis.';
+        busy=false;
+      }
+    },20000);
+  }
+  function nextScan(){
+    document.getElementById('result').style.display='none';
+    document.getElementById('next').style.display='none';
+    document.getElementById('status').textContent='Arahkan kamera ke QR Code tamu berikutnya.';
+    if(scanner&&started)scanner.resume();
+  }
+</script>
+</body>
+</html>
